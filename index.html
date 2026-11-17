@@ -79,7 +79,7 @@ const SUPABASE_URL = "https://gbaxwyxmewmutgwtiwnw.supabase.co";
 const SUPABASE_ANON_KEY = "sb_publishable_sOsFD0N8qJxxURJDwLgY3A_0_I3uiWb";
 
 // 새 버전 배포할 때마다 이 값과 version.txt 안의 값을 함께 올려주세요 (둘이 다르면 학생 화면이 자동 새로고침돼요)
-const APP_VERSION = "2026-11-06-217";
+const APP_VERSION = "2026-11-13-218";
 
 const supabase = (SUPABASE_URL && SUPABASE_ANON_KEY) ? createClient(SUPABASE_URL, SUPABASE_ANON_KEY) : null;
 const TABLE = "app_storage";
@@ -450,6 +450,7 @@ const emptyData = () => ({
   announcements: [],
   monthlyReports: {},
   growthBonus: [],
+  questions: [],
 });
 
 // ---- 메인 데이터 전용 저장 함수 ----
@@ -5662,7 +5663,7 @@ const COMPONENT_MAP = {
   videos: VideosTab, routine: AdminRoutineTab, alerts: AlertsTab,
   rules: RulesTab, attendance: AttendanceTab, teachers: TeachersTab,
   requests: RequestsTab, dailyRoutine: DailyRoutineTab, weeklyRoutine: WeeklyRoutineTab, announcements: AnnouncementsTab, monthlyReport: MonthlyReportBuilder, progressChart: ProgressChartTab, syllabus: SyllabusTab, efficiency: EfficiencyTab,
-  eduPhilosophy: EduPhilosophyTab, curriculum: CurriculumTab, today: TodayChecklistTab, classSchedule: ClassScheduleTab, messages: MessagesTab, badges: BadgeStatusTab, growth: GrowthAdminTab,
+  eduPhilosophy: EduPhilosophyTab, curriculum: CurriculumTab, today: TodayChecklistTab, classSchedule: ClassScheduleTab, messages: MessagesTab, badges: BadgeStatusTab, growth: GrowthAdminTab, qna: QnaAdminTab,
 };
 
 const GROUPS = [
@@ -5671,7 +5672,7 @@ const GROUPS = [
   { id: "learning", label: "학습 기록", icon: ClipboardList, accent: "#7a8cc4", tabs: [{ id: "dailyRoutine", label: "오늘의 루틴" }, { id: "weeklyRoutine", label: "주간 루틴" }, { id: "monthlyReport", label: "월간 리포트" }, { id: "progressChart", label: "진도표" }, { id: "syllabus", label: "수업계획표" }, { id: "efficiency", label: "학습 효율" }, { id: "homework", label: "숙제 제출" }, { id: "tests", label: "테스트 결과" }, { id: "attendance", label: "출결기록" }, { id: "badges", label: "칭찬배지" }, { id: "growth", label: "새싹 루티(초등)" }] },
   { id: "schedule", label: "일정·자습실", icon: CalendarClock, accent: "#e2822f", tabs: [{ id: "sessions", label: "보강·클리닉" }, { id: "requests", label: "결석신고" }, { id: "seats", label: "자습실 관리" }] },
   { id: "classroom", label: "강의실", icon: BookOpen, accent: "#c65a1f", tabs: [{ id: "videos", label: "강의 업로드" }, { id: "curriculum", label: "커리큘럼" }, { id: "eduPhilosophy", label: "교육관" }, { id: "classSchedule", label: "반 시간표" }] },
-  { id: "comm", label: "소통", icon: Bell, accent: "#c65a1f", tabs: [{ id: "alerts", label: "학부모 알림" }, { id: "requests", label: "요청함" }, { id: "messages", label: "1:1 문의" }, { id: "announcements", label: "공지사항 (휴원 등)" }] },
+  { id: "comm", label: "소통", icon: Bell, accent: "#c65a1f", tabs: [{ id: "qna", label: "질문 답변" }, { id: "alerts", label: "학부모 알림" }, { id: "requests", label: "요청함" }, { id: "messages", label: "1:1 문의" }, { id: "announcements", label: "공지사항 (휴원 등)" }] },
   { id: "staff", label: "강사 관리", icon: GraduationCap, accent: "#7a8cc4", tabs: [{ id: "teachers", label: "강사 계정" }] },
   { id: "settings", label: "설정", icon: ShieldCheck, accent: "#c47ab0", tabs: [{ id: "rules", label: "학원 규정" }] },
 ];
@@ -5692,7 +5693,8 @@ function AdminHome({ data, onOpen, onExit }) {
   const pendingAlerts = data.alerts.filter(a => a.status === "대기").length;
   const pendingRequests = data.requests.filter(r => r.status === "대기").length;
   const pendingMessages = pendingMessageThreads(data);
-  const badgeFor = { comm: pendingAlerts + pendingRequests + pendingMessages };
+  const pendingQna = (data.questions || []).filter(q => q.status === "대기").length;
+  const badgeFor = { comm: pendingAlerts + pendingRequests + pendingMessages + pendingQna };
   return (
     <div className="min-h-screen px-5 pb-6" style={{ background: "#f6f1e4", paddingTop: "max(24px, calc(env(safe-area-inset-top) + 16px))" }}>
       <div className="flex items-center justify-between mb-1">
@@ -6161,6 +6163,7 @@ const TEACHER_TABS = [
   { id: "attendance", label: "출결기록", icon: ClipboardSignature },
   { id: "comments", label: "코멘트", icon: MessageSquare },
   { id: "requests", label: "결석신고", icon: Calendar },
+  { id: "qna", label: "질문", icon: Pencil },
   { id: "comm", label: "소통", icon: Bell },
 ];
 
@@ -6170,6 +6173,8 @@ function TeacherHome({ data, setData, patchData, teacher, onLogout }) {
   const pendingRequests = data.requests.filter(r => r.status === "대기").length;
   const pendingMessages = pendingMessageThreads(data, teacher.classGroups);
   const commBadge = pendingAlerts + pendingRequests + pendingMessages;
+  const qnaScopeIds = new Set(studentsInScope(data.students, teacher.classGroups).map(s => s.id));
+  const qnaPendingInScope = (data.questions || []).filter(q => q.status === "대기" && qnaScopeIds.has(q.studentId)).length;
   const upcomingSessionCount = data.sessions.filter(s => studentsInScope(data.students, teacher.classGroups).some(st => st.id === s.studentId) && s.status === "예정" && s.date >= todayStr()).length;
   return (
     <div className="min-h-screen px-5 pb-6" style={{ background: "#f6f1e4", paddingTop: "max(24px, calc(env(safe-area-inset-top) + 16px))" }}>
@@ -6184,7 +6189,7 @@ function TeacherHome({ data, setData, patchData, teacher, onLogout }) {
       <div className="flex gap-2 mb-4 flex-wrap">
         {TEACHER_TABS.map(t => {
           const Icon = t.icon; const active = tab === t.id;
-          const badge = t.id === "comm" ? commBadge : (t.id === "sessions" ? upcomingSessionCount : 0);
+          const badge = t.id === "comm" ? commBadge : (t.id === "sessions" ? upcomingSessionCount : (t.id === "qna" ? qnaPendingInScope : 0));
           return (
             <button key={t.id} onClick={() => setTab(t.id)} className="relative flex-1 flex flex-col items-center gap-1 py-2.5 rounded-xl min-w-[70px]"
               style={{ background: active ? "#efe3c8" : "transparent", border: `1px solid ${active ? "var(--gold)" : "#e4d8ba"}` }}>
@@ -6205,6 +6210,7 @@ function TeacherHome({ data, setData, patchData, teacher, onLogout }) {
       {tab === "homework" && <HomeworkTab data={data} setData={setData} patchData={patchData} scopeClassGroups={teacher.classGroups} />}
       {tab === "classSchedule" && <ClassScheduleTab data={data} setData={setData} scopeClassGroups={teacher.classGroups} />}
       {tab === "tests" && <TestsTab data={data} setData={setData} scopeClassGroups={teacher.classGroups} />}
+      {tab === "qna" && <QnaAdminTab data={data} setData={setData} patchData={patchData} scopeClassGroups={teacher.classGroups} answererName={`${teacher.name} 선생님`} canSetLimits={false} />}
       {tab === "badges" && <BadgeStatusTab data={data} scopeClassGroups={teacher.classGroups} />}
       {tab === "growth" && <GrowthAdminTab data={data} setData={setData} scopeClassGroups={teacher.classGroups} canEditSettings={false} />}
       {tab === "sessions" && <SessionsTab data={data} setData={setData} scopeClassGroups={teacher.classGroups} />}
@@ -6917,6 +6923,7 @@ const STUDENT_TABS = [
   { id: "classroom", label: "강의실", icon: BookOpen },
   { id: "planner", label: "플래너", icon: ClipboardList },
   { id: "homework", label: "숙제", icon: BookOpen },
+  { id: "qna", label: "질문", icon: Pencil },
   { id: "timetable", label: "자습실", icon: Armchair },
   { id: "sessions", label: "보강·클리닉", icon: Repeat },
   { id: "notices", label: "공지", icon: Bell },
@@ -6926,6 +6933,520 @@ const STUDENT_TABS = [
   { id: "monthlyReport", label: "월간 리포트", icon: TrendingUp },
   { id: "rules", label: "학원규정", icon: FileText },
 ];
+
+// ================= 질문하기 (사진 질문 → 선생님 풀이 답) =================
+// 사진은 메인 데이터(한 덩어리)에 넣지 않고 Supabase Storage의 "qna" 보관함에 따로 저장 → 전송량 절약.
+// 메인 데이터에는 사진 경로(짧은 글자)만 저장. 선생님이 답한(또는 돌려보낸) 지 이틀이 지나면 사진은 자동 삭제, 글은 남김.
+const QNA_BUCKET = "qna";
+const QNA_DEFAULT_LIMIT = 5;
+const QNA_PHOTO_KEEP_MS = 2 * 24 * 60 * 60 * 1000;
+const QNA_RETURN_REASONS = ["교재 해설에 있는 내용이에요. 해설을 먼저 보고 다시 풀어봐요.", "5분 더 고민해보고, 어디서 막혔는지 적어서 다시 질문해요.", "다음 수업 시간에 같이 풀어요."];
+
+const qnaLimitOf = (student) => {
+  const n = Number(student?.qnaLimit);
+  return student && student.qnaLimit !== undefined && student.qnaLimit !== "" && !isNaN(n) ? n : QNA_DEFAULT_LIMIT;
+};
+// 이번 주(월요일부터) 쓴 질문 수. 돌려받은 질문은 개수에서 빼줌
+function qnaUsedThisWeek(data, studentId) {
+  const ws = mondayOf(todayStr());
+  return (data.questions || []).filter(q => q.studentId === studentId && q.status !== "반려" && q.createdAt && localDateStr(new Date(q.createdAt)) >= ws).length;
+}
+const qnaAllPhotos = (q) => [...(q.photos || []), ...(q.workPhotos || []), ...((q.answer && q.answer.photos) || [])];
+const qnaUrl = (path) => (supabase && path) ? supabase.storage.from(QNA_BUCKET).getPublicUrl(path).data.publicUrl : "";
+const qnaDoneAt = (q) => (q.answer && q.answer.at) || q.returnedAt || null;
+const qnaPhotoExpireText = (q) => {
+  const at = qnaDoneAt(q);
+  if (!at) return "";
+  const d = new Date(Date.parse(at) + QNA_PHOTO_KEEP_MS);
+  return `${d.getMonth() + 1}/${d.getDate()} ${String(d.getHours()).padStart(2, "0")}:${String(d.getMinutes()).padStart(2, "0")}`;
+};
+const fmtWhen = (iso) => {
+  if (!iso) return "";
+  const d = new Date(iso);
+  return `${d.getMonth() + 1}/${d.getDate()} ${String(d.getHours()).padStart(2, "0")}:${String(d.getMinutes()).padStart(2, "0")}`;
+};
+
+// 폰 사진(수 MB)을 글씨가 읽히는 크기로 줄여서 JPEG로 (보통 150~300KB)
+function compressImageToBlob(file, maxW = 1400, quality = 0.72) {
+  return new Promise((resolve, reject) => {
+    const url = URL.createObjectURL(file);
+    const img = new Image();
+    img.onload = () => {
+      const scale = Math.min(1, maxW / Math.max(img.width, img.height));
+      const c = document.createElement("canvas");
+      c.width = Math.round(img.width * scale); c.height = Math.round(img.height * scale);
+      const ctx = c.getContext("2d");
+      ctx.fillStyle = "#fff"; ctx.fillRect(0, 0, c.width, c.height);
+      ctx.drawImage(img, 0, 0, c.width, c.height);
+      URL.revokeObjectURL(url);
+      c.toBlob(b => b ? resolve(b) : reject(new Error("사진 변환 실패")), "image/jpeg", quality);
+    };
+    img.onerror = () => { URL.revokeObjectURL(url); reject(new Error("사진을 읽지 못했어요")); };
+    img.src = url;
+  });
+}
+async function qnaUpload(blob, folder) {
+  if (!supabase) throw new Error("no-supabase");
+  const path = `${folder}/${uid()}.jpg`;
+  const { error } = await supabase.storage.from(QNA_BUCKET).upload(path, blob, { contentType: "image/jpeg", cacheControl: "3600", upsert: false });
+  if (error) throw error;
+  return path;
+}
+async function qnaRemove(paths) {
+  if (!supabase || !paths.length) return;
+  const { error } = await supabase.storage.from(QNA_BUCKET).remove(paths);
+  if (error) throw error;
+}
+function qnaErrorText(e) {
+  const m = String((e && (e.message || e.error)) || e || "");
+  if (/bucket not found/i.test(m) || /no-supabase/.test(m)) return "사진 보관함이 아직 준비되지 않았어요. 원장님께 알려주세요.";
+  if (/row-level security|policy|unauthorized|403/i.test(m)) return "사진 보관함 권한 설정이 안 되어 있어요. 원장님께 알려주세요.";
+  return "사진을 올리지 못했어요. 인터넷 연결을 확인하고 다시 시도해 주세요.";
+}
+
+// 사진 고르기 (카메라/앨범). items: [{ id, blob, preview }]
+function QnaPhotoPicker({ items, onChange, max = 3, label = "사진 넣기" }) {
+  const inputRef = useRef(null);
+  const [busy, setBusy] = useState(false);
+  const add = async (files) => {
+    const list = Array.from(files || []).slice(0, Math.max(0, max - items.length));
+    if (!list.length) return;
+    setBusy(true);
+    const out = [];
+    for (const f of list) {
+      try { const blob = await compressImageToBlob(f); out.push({ id: uid(), blob, preview: URL.createObjectURL(blob) }); }
+      catch (e) { alert("사진을 읽지 못했어요. 다른 사진으로 해주세요."); }
+    }
+    setBusy(false);
+    onChange([...items, ...out]);
+  };
+  return (
+    <div className="flex gap-2 flex-wrap">
+      {items.map(it => (
+        <div key={it.id} className="relative rounded-lg overflow-hidden" style={{ width: 84, height: 84, border: "1px solid #ddcda0" }}>
+          <img src={it.preview} alt="" style={{ width: "100%", height: "100%", objectFit: "cover" }} />
+          <button onClick={() => { URL.revokeObjectURL(it.preview); onChange(items.filter(x => x.id !== it.id)); }} className="absolute top-1 right-1 w-5 h-5 rounded-full flex items-center justify-center" style={{ background: "rgba(43,36,23,0.75)" }}><X size={12} color="#fff" /></button>
+        </div>
+      ))}
+      {items.length < max && (
+        <button onClick={() => inputRef.current && inputRef.current.click()} disabled={busy} className="rounded-lg flex flex-col items-center justify-center gap-1 text-[11px]" style={{ width: 84, height: 84, border: "1.5px dashed #c9b98f", color: "#7a6f52", background: "#fffaf0" }}>
+          {busy ? <Loader2 size={18} className="animate-spin" /> : <Plus size={18} />}{busy ? "줄이는 중" : label}
+        </button>
+      )}
+      <input ref={inputRef} type="file" accept="image/*" multiple className="hidden" style={{ display: "none" }} onChange={e => { add(e.target.files); e.target.value = ""; }} />
+    </div>
+  );
+}
+
+// 저장된 사진 보기 (누르면 크게)
+function QnaPhotos({ paths, deleted, size = 92, onPen }) {
+  const [open, setOpen] = useState(null);
+  if (deleted) return <p className="text-[11px]" style={{ color: "#a99c76" }}>사진은 보관 기간(이틀)이 지나 지워졌어요.</p>;
+  if (!paths || !paths.length) return null;
+  return (
+    <div className="flex gap-2 flex-wrap">
+      {paths.map(p => (
+        <div key={p} className="flex flex-col gap-1">
+          <button onClick={() => setOpen(qnaUrl(p))} className="rounded-lg overflow-hidden" style={{ width: size, height: size, border: "1px solid #ddcda0", background: "#fff" }}>
+            <img src={qnaUrl(p)} alt="" loading="lazy" style={{ width: "100%", height: "100%", objectFit: "contain" }} />
+          </button>
+          {onPen && <button onClick={() => onPen(p)} className="text-[11px] font-semibold rounded-md py-0.5" style={{ background: "#173226", color: "#fff" }}>✏️ 이 사진에 풀기</button>}
+        </div>
+      ))}
+      <PhotoLightbox src={open} onClose={() => setOpen(null)} />
+    </div>
+  );
+}
+
+// 펜으로 쓰기: 학생 사진 위 또는 빈 종이에. 완료하면 JPEG blob을 돌려줌
+function QnaPenCanvas({ basePath, onDone, onCancel }) {
+  const canvasRef = useRef(null);
+  const baseImgRef = useRef(null);
+  const strokesRef = useRef([]);
+  const curRef = useRef(null);
+  const [color, setColor] = useState("#d32f2f");
+  const [width, setWidth] = useState(4);
+  const [ready, setReady] = useState(false);
+  const [err, setErr] = useState("");
+  const [, bump] = useState(0);
+
+  const redraw = () => {
+    const c = canvasRef.current; if (!c) return;
+    const ctx = c.getContext("2d");
+    ctx.fillStyle = "#fff"; ctx.fillRect(0, 0, c.width, c.height);
+    if (baseImgRef.current) ctx.drawImage(baseImgRef.current, 0, 0, c.width, c.height);
+    const all = curRef.current ? [...strokesRef.current, curRef.current] : strokesRef.current;
+    all.forEach(s => {
+      ctx.strokeStyle = s.color; ctx.lineWidth = s.width; ctx.lineCap = "round"; ctx.lineJoin = "round";
+      ctx.beginPath();
+      s.pts.forEach((p, i) => (i ? ctx.lineTo(p[0], p[1]) : ctx.moveTo(p[0], p[1])));
+      if (s.pts.length === 1) ctx.lineTo(s.pts[0][0] + 0.1, s.pts[0][1] + 0.1);
+      ctx.stroke();
+    });
+  };
+
+  useEffect(() => {
+    let alive = true; let objUrl = null;
+    const setup = (w, h) => { const c = canvasRef.current; c.width = w; c.height = h; redraw(); setReady(true); };
+    if (!basePath) { setup(1000, 1300); return; }
+    // 사진을 직접 받아서 그려야 완료 후 이미지로 저장할 수 있음
+    fetch(qnaUrl(basePath)).then(r => { if (!r.ok) throw new Error(String(r.status)); return r.blob(); }).then(b => {
+      if (!alive) return;
+      objUrl = URL.createObjectURL(b);
+      const img = new Image();
+      img.onload = () => {
+        if (!alive) return;
+        baseImgRef.current = img;
+        const scale = Math.min(1, 1400 / Math.max(img.width, img.height));
+        setup(Math.round(img.width * scale), Math.round(img.height * scale));
+      };
+      img.src = objUrl;
+    }).catch(() => alive && setErr("사진을 불러오지 못했어요. 이미 지워졌거나 인터넷 연결이 불안정해요."));
+    return () => { alive = false; if (objUrl) URL.revokeObjectURL(objUrl); };
+  }, [basePath]);
+
+  const pos = (e) => {
+    const c = canvasRef.current; const r = c.getBoundingClientRect();
+    return [(e.clientX - r.left) * (c.width / r.width), (e.clientY - r.top) * (c.height / r.height)];
+  };
+  const scaleW = () => { const c = canvasRef.current; const r = c.getBoundingClientRect(); return width * (c.width / Math.max(1, r.width)); };
+  const down = (e) => { e.preventDefault(); canvasRef.current.setPointerCapture(e.pointerId); curRef.current = { color, width: scaleW(), pts: [pos(e)] }; redraw(); };
+  const move = (e) => { if (!curRef.current) return; e.preventDefault(); curRef.current.pts.push(pos(e)); redraw(); };
+  const up = () => { if (!curRef.current) return; strokesRef.current = [...strokesRef.current, curRef.current]; curRef.current = null; redraw(); bump(x => x + 1); };
+  const undo = () => { strokesRef.current = strokesRef.current.slice(0, -1); redraw(); bump(x => x + 1); };
+  const clearAll = () => { if (!strokesRef.current.length || confirm("쓴 내용을 모두 지울까요?")) { strokesRef.current = []; redraw(); bump(x => x + 1); } };
+  const done = () => {
+    if (!strokesRef.current.length) { alert("아직 쓴 내용이 없어요."); return; }
+    canvasRef.current.toBlob(b => b && onDone(b), "image/jpeg", 0.78);
+  };
+  const colors = [["#d32f2f", "빨강"], ["#1f5fbf", "파랑"], ["#2b2417", "검정"]];
+  return (
+    <div className="fixed inset-0 flex flex-col" style={{ background: "rgba(20,17,10,0.92)", zIndex: 9998 }}>
+      <div className="flex items-center gap-1.5 flex-wrap p-2" style={{ background: "#173226" }}>
+        {colors.map(([c, n]) => <button key={c} onClick={() => setColor(c)} title={n} className="w-7 h-7 rounded-full" style={{ background: c, border: color === c ? "3px solid #f2b33d" : "2px solid #fff" }} />)}
+        {[[3, "가늘게"], [6, "굵게"]].map(([w, n]) => <button key={w} onClick={() => setWidth(w)} className="px-2 py-1 rounded-md text-xs font-semibold" style={width === w ? { background: "#f2b33d", color: "#1a1508" } : { background: "rgba(255,255,255,0.15)", color: "#fff" }}>{n}</button>)}
+        <button onClick={undo} disabled={!strokesRef.current.length} className="px-2 py-1 rounded-md text-xs font-semibold" style={{ background: "rgba(255,255,255,0.15)", color: "#fff", opacity: strokesRef.current.length ? 1 : 0.4 }}>↶ 되돌리기</button>
+        <button onClick={clearAll} className="px-2 py-1 rounded-md text-xs font-semibold" style={{ background: "rgba(255,255,255,0.15)", color: "#fff" }}>전부 지우기</button>
+        <span className="flex-1" />
+        <button onClick={onCancel} className="px-3 py-1 rounded-md text-xs font-semibold" style={{ background: "rgba(255,255,255,0.15)", color: "#fff" }}>취소</button>
+        <button onClick={done} disabled={!ready} className="px-3 py-1 rounded-md text-xs font-bold" style={{ background: "#e2822f", color: "#fff" }}>완료</button>
+      </div>
+      <div className="flex-1 overflow-auto flex items-start justify-center p-2">
+        {err ? <p className="text-sm mt-10" style={{ color: "#fff" }}>{err}</p> : (
+          <canvas ref={canvasRef} onPointerDown={down} onPointerMove={move} onPointerUp={up} onPointerCancel={up} onPointerLeave={up}
+            style={{ maxWidth: "100%", maxHeight: "calc(100vh - 70px)", background: "#fff", touchAction: "none", borderRadius: 6, cursor: "crosshair" }} />
+        )}
+        {!ready && !err && <p className="text-sm mt-10 absolute" style={{ color: "#fff" }}>사진 불러오는 중…</p>}
+      </div>
+    </div>
+  );
+}
+
+function QnaStatusChip({ q }) {
+  const map = { "대기": ["답변 기다리는 중", "#e4d8ba", "#5c543e"], "답변": ["답변 도착", "#3d9a50", "#fff"], "반려": ["돌려받음", "#c65a1f", "#fff"] };
+  const [t, bg, fg] = map[q.status] || map["대기"];
+  return <span className="text-[10px] font-bold px-2 py-0.5 rounded-full flex-shrink-0" style={{ background: bg, color: fg }}>{t}</span>;
+}
+
+const qnaUnseenCount = (data, studentId) => (data.questions || []).filter(q => q.studentId === studentId && q.status !== "대기" && !q.seenByStudent).length;
+
+// ---------- 학생: 질문하기 ----------
+function StudentQnaTab({ data, setData, patchData, studentId }) {
+  const student = data.students.find(s => s.id === studentId);
+  const limit = qnaLimitOf(student);
+  const used = qnaUsedThisWeek(data, studentId);
+  const left = Math.max(0, limit - used);
+  const mine = (data.questions || []).filter(q => q.studentId === studentId).sort((a, b) => (b.createdAt || "").localeCompare(a.createdAt || ""));
+  const [writing, setWriting] = useState(false);
+  const [photos, setPhotos] = useState([]);
+  const [work, setWork] = useState([]);
+  const [book, setBook] = useState("");
+  const [text, setText] = useState("");
+  const [busy, setBusy] = useState(false);
+  const [openId, setOpenId] = useState(null);
+  const patch = patchData || (async (fn) => setData(fn(data)));
+
+  const resetForm = () => { [...photos, ...work].forEach(p => URL.revokeObjectURL(p.preview)); setPhotos([]); setWork([]); setBook(""); setText(""); setWriting(false); };
+  const submit = async () => {
+    if (!photos.length) { alert("① 문제 사진을 올려주세요."); return; }
+    if (text.trim().length < 5 && !work.length) { alert("② 어디까지 풀었고 어디서 막혔는지 적거나, 내가 푼 풀이 사진을 올려주세요."); return; }
+    if (left <= 0) { alert("이번 주 질문을 다 썼어요. 다음 주 월요일에 다시 채워져요."); return; }
+    setBusy(true);
+    const qid = uid();
+    try {
+      const folder = `${studentId}/${qid}`;
+      const p1 = []; for (const p of photos) p1.push(await qnaUpload(p.blob, folder));
+      const p2 = []; for (const p of work) p2.push(await qnaUpload(p.blob, folder));
+      const q = { id: qid, studentId, createdAt: new Date().toISOString(), book: book.trim(), text: text.trim(), photos: p1, workPhotos: p2, status: "대기" };
+      await patch(d => ({ ...d, questions: [...(d.questions || []), q] }));
+      resetForm();
+      setOpenId(qid);
+    } catch (e) {
+      console.error("질문 사진 올리기 실패", e);
+      alert(qnaErrorText(e));
+    }
+    setBusy(false);
+  };
+  const cancelQuestion = async (q) => {
+    if (!confirm("이 질문을 취소할까요? 질문 개수는 돌려받아요.")) return;
+    try { await qnaRemove(qnaAllPhotos(q)); } catch (e) { /* 사진 삭제 실패해도 질문은 지움 (이틀 정리에서 못 지운 사진은 남을 수 있음) */ }
+    patch(d => ({ ...d, questions: (d.questions || []).filter(x => x.id !== q.id) }));
+  };
+  const open = (q) => {
+    const next = openId === q.id ? null : q.id;
+    setOpenId(next);
+    if (next && q.status !== "대기" && !q.seenByStudent) patch(d => ({ ...d, questions: (d.questions || []).map(x => x.id === q.id ? { ...x, seenByStudent: true } : x) }));
+  };
+
+  return (
+    <div className="flex flex-col gap-4">
+      <div className="rounded-2xl p-4" style={{ ...panel, borderTop: "3px solid var(--gold)" }}>
+        <div className="flex items-center justify-between gap-2">
+          <div>
+            <h3 className="font-bold" style={{ fontFamily: "'Noto Serif KR', serif" }}>질문하기</h3>
+            <div className="text-xs mt-0.5" style={{ color: "#7a6f52" }}>이번 주 남은 질문 <b style={{ color: left ? "var(--gold)" : "var(--coral)", fontSize: 15 }}>{left}</b>개 / {limit}개 · 매주 월요일에 다시 채워져요</div>
+          </div>
+          {!writing && <button onClick={() => left > 0 ? setWriting(true) : alert("이번 주 질문을 다 썼어요. 다음 주 월요일에 다시 채워져요.")} className="px-3 py-2 rounded-lg text-sm font-semibold flex items-center gap-1 flex-shrink-0 whitespace-nowrap" style={{ background: left ? "#173226" : "#c9bfa5", color: "#fff" }}><Plus size={15} />새 질문</button>}
+        </div>
+        {writing && (
+          <div className="flex flex-col gap-3 mt-3 pt-3" style={{ borderTop: "1px dashed #e4d8ba" }}>
+            <div className="rounded-lg px-3 py-2 text-[11px]" style={{ background: "#f4efe1", color: "#5c543e" }}>★ 질문 전에 5분은 혼자 고민해봤나요? 어디서 막혔는지 적어주면 선생님이 더 빨리, 딱 필요한 부분만 알려줄 수 있어요.</div>
+            <div>
+              <div className="text-xs font-bold mb-1.5" style={{ color: "#173226" }}>① 문제 사진 <span style={{ color: "var(--coral)" }}>필수</span> <span className="font-normal" style={{ color: "#8a7f5e" }}>· 1~3장</span></div>
+              <QnaPhotoPicker items={photos} onChange={setPhotos} max={3} label="문제 사진" />
+            </div>
+            <Field label="교재 · 쪽 · 번호 (선택)"><input className={inputCls} style={inputStyle} value={book} onChange={e => setBook(e.target.value)} placeholder="예: 쎈 B단계 p.45 312번" /></Field>
+            <div>
+              <div className="text-xs font-bold mb-1.5" style={{ color: "#173226" }}>② 어디까지 풀었고 어디서 막혔나요? <span style={{ color: "var(--coral)" }}>필수</span> <span className="font-normal" style={{ color: "#8a7f5e" }}>· 글이나 내 풀이 사진 중 하나</span></div>
+              <textarea className={inputCls} style={{ ...inputStyle, minHeight: 80 }} value={text} onChange={e => setText(e.target.value)} placeholder="예: 판별식까지는 구했는데 그다음 어떻게 해요?" />
+              <div className="mt-2"><QnaPhotoPicker items={work} onChange={setWork} max={2} label="내 풀이 사진" /></div>
+            </div>
+            <div className="flex gap-2">
+              <button onClick={submit} disabled={busy} className="flex-1 py-2.5 rounded-lg text-sm font-bold flex items-center justify-center gap-1.5" style={{ background: "#173226", color: "#fff", opacity: busy ? 0.7 : 1 }}>{busy && <Loader2 size={15} className="animate-spin" />}{busy ? "사진 올리는 중…" : "질문 보내기"}</button>
+              <button onClick={resetForm} disabled={busy} className="px-4 py-2.5 rounded-lg text-sm" style={{ border: "1px solid #ddcda0", color: "#7a6f52" }}>취소</button>
+            </div>
+          </div>
+        )}
+      </div>
+
+      <div className="rounded-2xl p-4" style={panel}>
+        <h3 className="font-bold mb-2 text-sm" style={{ color: "#2b2417" }}>내 질문</h3>
+        {mine.length === 0 ? <EmptyState text="아직 질문이 없어요." /> : (
+          <ul className="flex flex-col gap-2">
+            {mine.map(q => {
+              const isOpen = openId === q.id;
+              const isNew = q.status !== "대기" && !q.seenByStudent;
+              return (
+                <li key={q.id} className="rounded-xl overflow-hidden" style={{ background: "#fffaf0", border: `1px solid ${isNew ? "var(--gold)" : "#e4d8ba"}` }}>
+                  <button onClick={() => open(q)} className="w-full flex items-center gap-2 p-3 text-left">
+                    <QnaStatusChip q={q} />
+                    <span className="flex-1 min-w-0 text-sm truncate" style={{ color: "#2b2417" }}>{q.book || q.text || "사진 질문"}</span>
+                    {isNew && <span className="text-[10px] font-bold" style={{ color: "var(--coral)" }}>NEW</span>}
+                    <span className="text-[11px] flex-shrink-0" style={{ color: "#8a7f5e" }}>{fmtWhen(q.createdAt)}</span>
+                  </button>
+                  {isOpen && (
+                    <div className="px-3 pb-3 flex flex-col gap-3">
+                      <div className="self-end rounded-2xl rounded-tr-sm p-3 flex flex-col gap-2" style={{ background: "#173226", color: "#f4efe1", maxWidth: "92%" }}>
+                        <QnaPhotos paths={q.photos} deleted={q.photosDeleted} size={84} />
+                        {q.book && <div className="text-xs" style={{ color: "#c9d8c9" }}>{q.book}</div>}
+                        {q.text && <div className="text-sm whitespace-pre-wrap">{q.text}</div>}
+                        {!q.photosDeleted && q.workPhotos && q.workPhotos.length > 0 && <><div className="text-[11px]" style={{ color: "#c9d8c9" }}>내 풀이</div><QnaPhotos paths={q.workPhotos} size={70} /></>}
+                      </div>
+                      {q.status === "답변" && q.answer && (
+                        <div className="self-start rounded-2xl rounded-tl-sm p-3 flex flex-col gap-2" style={{ background: "#fff", border: "1px solid #e4d8ba", maxWidth: "92%" }}>
+                          <div className="text-xs font-bold" style={{ color: "var(--gold)" }}>{q.answer.byName || "선생님"} · <span className="font-normal" style={{ color: "#8a7f5e" }}>{fmtWhen(q.answer.at)}</span></div>
+                          <QnaPhotos paths={q.answer.photos} deleted={q.photosDeleted} size={120} />
+                          {q.answer.text && <div className="text-sm whitespace-pre-wrap" style={{ color: "#2b2417" }}>{q.answer.text}</div>}
+                        </div>
+                      )}
+                      {q.status === "반려" && (
+                        <div className="self-start rounded-2xl rounded-tl-sm p-3 text-sm" style={{ background: "#fde3c8", color: "#8a3a1e", maxWidth: "92%" }}>
+                          <div className="text-xs font-bold mb-1">{q.returnedByName || "선생님"}이 돌려보냈어요 · 질문 개수는 돌려받았어요</div>
+                          {q.returnReason}
+                        </div>
+                      )}
+                      {q.status !== "대기" && !q.photosDeleted && <p className="text-[11px]" style={{ color: "#8a7f5e" }}>📌 사진은 {qnaPhotoExpireText(q)} 이후 사라져요. 필요하면 노트에 옮겨 적으세요.</p>}
+                      {q.status === "대기" && <button onClick={() => cancelQuestion(q)} className="self-start text-[11px] font-semibold px-2 py-1 rounded-md" style={{ border: "1px solid #ddcda0", color: "#7a6f52" }}>질문 취소</button>}
+                    </div>
+                  )}
+                </li>
+              );
+            })}
+          </ul>
+        )}
+      </div>
+    </div>
+  );
+}
+
+// ---------- 원장·강사: 질문 답변 ----------
+function QnaAnswerBoxWired({ q, onSend, onReturn, registerPen }) {
+  const [text, setText] = useState("");
+  const [items, setItems] = useState([]); // 올릴 풀이 사진들 [{id, blob, preview}]
+  const [pen, setPen] = useState(null); // { basePath } | { basePath: null }
+  const [busy, setBusy] = useState(false);
+  const [returning, setReturning] = useState(false);
+  const [reason, setReason] = useState(QNA_RETURN_REASONS[0]);
+  // 질문 카드의 "이 사진에 풀기" 버튼이 이 상자의 펜 화면을 열 수 있게 연결
+  useEffect(() => { if (registerPen) registerPen((path) => setPen({ basePath: path })); }, []);
+  const addPenResult = (blob) => { setItems(prev => [...prev, { id: uid(), blob, preview: URL.createObjectURL(blob) }]); setPen(null); };
+  const send = async () => {
+    if (!items.length && text.trim().length < 2) { alert("풀이 사진을 올리거나 답을 적어주세요."); return; }
+    setBusy(true);
+    const ok = await onSend(items.map(i => i.blob), text.trim());
+    setBusy(false);
+    if (ok) { items.forEach(i => URL.revokeObjectURL(i.preview)); setItems([]); setText(""); }
+  };
+  return (
+    <div className="flex flex-col gap-2 pt-2" style={{ borderTop: "1px dashed #e4d8ba" }}>
+      <div className="text-xs font-bold" style={{ color: "#173226" }}>답하기</div>
+      <QnaPhotoPicker items={items} onChange={setItems} max={4} label="풀이 사진" />
+      <div className="flex gap-1.5 flex-wrap">
+        <button onClick={() => setPen({ basePath: null })} className="px-2.5 py-1 rounded-md text-xs font-semibold" style={{ border: "1px solid #173226", color: "#173226", background: "#fff" }}>✏️ 빈 종이에 쓰기</button>
+        <span className="text-[11px] self-center" style={{ color: "#8a7f5e" }}>학생 사진 아래 "이 사진에 풀기"를 누르면 그 위에 바로 쓸 수 있어요.</span>
+      </div>
+      <textarea className={inputCls} style={{ ...inputStyle, minHeight: 60 }} value={text} onChange={e => setText(e.target.value)} placeholder="한 줄 설명 (예: D/4 = 4 − k > 0 만 풀면 끝!)" />
+      <div className="flex gap-2">
+        <button onClick={send} disabled={busy} className="flex-1 py-2 rounded-lg text-sm font-bold flex items-center justify-center gap-1.5" style={{ background: "#173226", color: "#fff", opacity: busy ? 0.7 : 1 }}>{busy && <Loader2 size={14} className="animate-spin" />}{busy ? "보내는 중…" : "답 보내기"}</button>
+        <button onClick={() => setReturning(!returning)} disabled={busy} className="px-3 py-2 rounded-lg text-xs font-semibold" style={{ border: "1px solid var(--coral)", color: "var(--coral)" }}>돌려보내기</button>
+      </div>
+      {returning && (
+        <div className="rounded-lg p-2.5 flex flex-col gap-1.5" style={{ background: "#fde3c8" }}>
+          <div className="text-[11px] font-semibold" style={{ color: "#8a3a1e" }}>질문할 문제가 아니면 돌려보내요. 학생은 질문 개수를 돌려받아요.</div>
+          {QNA_RETURN_REASONS.map(r => (
+            <label key={r} className="flex items-start gap-1.5 text-xs" style={{ color: "#4a4332" }}><input type="radio" checked={reason === r} onChange={() => setReason(r)} className="mt-0.5" />{r}</label>
+          ))}
+          <label className="flex items-start gap-1.5 text-xs" style={{ color: "#4a4332" }}><input type="radio" checked={!QNA_RETURN_REASONS.includes(reason)} onChange={() => setReason("")} className="mt-0.5" />직접 쓰기</label>
+          {!QNA_RETURN_REASONS.includes(reason) && <input className={inputCls} style={{ ...inputStyle, padding: "6px 8px" }} value={reason} onChange={e => setReason(e.target.value)} placeholder="돌려보내는 이유" />}
+          <button onClick={() => reason.trim() && onReturn(reason.trim())} className="self-end px-3 py-1.5 rounded-md text-xs font-bold" style={{ background: "var(--coral)", color: "#fff" }}>돌려보내기</button>
+        </div>
+      )}
+      {pen && <QnaPenCanvas basePath={pen.basePath} onDone={addPenResult} onCancel={() => setPen(null)} />}
+    </div>
+  );
+}
+function QnaAdminTab({ data, setData, patchData, scopeClassGroups, answererName = "원장님", canSetLimits = true }) {
+  const students = studentsInScope(data.students, scopeClassGroups);
+  const ids = new Set(students.map(s => s.id));
+  const all = (data.questions || []).filter(q => ids.has(q.studentId));
+  const [filter, setFilter] = useState("대기");
+  const [showLimits, setShowLimits] = useState(false);
+  const penOpeners = useRef({});
+  const patch = patchData || (async (fn) => setData(fn(data)));
+  const list = all.filter(q => q.status === filter).sort((a, b) => filter === "대기" ? (a.createdAt || "").localeCompare(b.createdAt || "") : (qnaDoneAt(b) || "").localeCompare(qnaDoneAt(a) || ""));
+  const studentOf = (id) => data.students.find(s => s.id === id);
+
+  const sendAnswer = async (q, blobs, text) => {
+    try {
+      const paths = []; for (const b of blobs) paths.push(await qnaUpload(b, `${q.studentId}/${q.id}`));
+      await patch(d => ({ ...d, questions: (d.questions || []).map(x => x.id === q.id ? { ...x, status: "답변", seenByStudent: false, answer: { text, photos: paths, byName: answererName, at: new Date().toISOString() } } : x) }));
+      return true;
+    } catch (e) { console.error("답 사진 올리기 실패", e); alert(qnaErrorText(e)); return false; }
+  };
+  const returnQ = (q, reason) => patch(d => ({ ...d, questions: (d.questions || []).map(x => x.id === q.id ? { ...x, status: "반려", seenByStudent: false, returnReason: reason, returnedByName: answererName, returnedAt: new Date().toISOString() } : x) }));
+  const removeQ = async (q) => {
+    if (!confirm("이 질문을 완전히 지울까요? 학생 화면에서도 사라져요.")) return;
+    try { await qnaRemove(qnaAllPhotos(q)); } catch (e) { /* 무시 */ }
+    patch(d => ({ ...d, questions: (d.questions || []).filter(x => x.id !== q.id) }));
+  };
+  const setLimit = (sid, v) => setData({ ...data, students: data.students.map(s => s.id === sid ? { ...s, qnaLimit: v === "" ? undefined : Number(v) } : s) });
+
+  const counts = { "대기": all.filter(q => q.status === "대기").length, "답변": all.filter(q => q.status === "답변").length, "반려": all.filter(q => q.status === "반려").length };
+  return (
+    <div className="flex flex-col gap-3">
+      <div className="flex gap-1.5 flex-wrap">
+        {[["대기", "답변 대기"], ["답변", "답변 완료"], ["반려", "돌려보냄"]].map(([k, l]) => (
+          <button key={k} onClick={() => setFilter(k)} className="px-3 py-1.5 rounded-full text-xs font-semibold" style={filter === k ? { background: "#173226", color: "#f4efe1" } : { background: "#e9e2cf", color: "#6b6250" }}>{l} {counts[k]}</button>
+        ))}
+      </div>
+      {list.length === 0 ? <EmptyState text={filter === "대기" ? "답을 기다리는 질문이 없어요." : "없어요."} /> : list.map(q => {
+        const s = studentOf(q.studentId);
+        return (
+          <div key={q.id} className="rounded-2xl p-3 flex flex-col gap-2" style={panel}>
+            <div className="flex items-center justify-between gap-2">
+              <span className="text-sm font-semibold" style={{ color: "#2b2417" }}>{s?.name || "-"} <span className="text-xs font-normal" style={{ color: "#7a6f52" }}>{s?.classGroup || s?.grade || ""}</span></span>
+              <span className="flex items-center gap-2"><span className="text-[11px]" style={{ color: "#8a7f5e" }}>{fmtWhen(q.createdAt)}</span><button onClick={() => removeQ(q)} title="질문 지우기"><Trash2 size={13} color="#a99c76" /></button></span>
+            </div>
+            <QnaPhotos paths={q.photos} deleted={q.photosDeleted} size={110} onPen={q.status === "대기" ? (p) => penOpeners.current[q.id] && penOpeners.current[q.id](p) : null} />
+            {q.book && <div className="text-xs" style={{ color: "#7a6f52" }}>{q.book}</div>}
+            {q.text && <div className="text-sm whitespace-pre-wrap rounded-lg px-2.5 py-2" style={{ background: "#f4efe1", color: "#2b2417" }}>{q.text}</div>}
+            {!q.photosDeleted && q.workPhotos && q.workPhotos.length > 0 && <><div className="text-[11px] font-semibold" style={{ color: "#7a6f52" }}>학생 풀이</div><QnaPhotos paths={q.workPhotos} size={80} onPen={q.status === "대기" ? (p) => penOpeners.current[q.id] && penOpeners.current[q.id](p) : null} /></>}
+            {q.status === "대기" && <QnaAnswerBoxWired q={q} registerPen={(fn) => { penOpeners.current[q.id] = fn; }} onSend={(blobs, text) => sendAnswer(q, blobs, text)} onReturn={(r) => returnQ(q, r)} />}
+            {q.status === "답변" && q.answer && (
+              <div className="rounded-lg p-2.5 flex flex-col gap-1.5" style={{ background: "#eef6ea" }}>
+                <div className="text-[11px] font-bold" style={{ color: "#2f7d40" }}>{q.answer.byName} 답변 · {fmtWhen(q.answer.at)}{q.seenByStudent ? " · 학생 확인함" : " · 학생 아직 안 봄"}</div>
+                <QnaPhotos paths={q.answer.photos} deleted={q.photosDeleted} size={90} />
+                {q.answer.text && <div className="text-sm whitespace-pre-wrap" style={{ color: "#2b2417" }}>{q.answer.text}</div>}
+              </div>
+            )}
+            {q.status === "반려" && <div className="rounded-lg p-2.5 text-xs" style={{ background: "#fde3c8", color: "#8a3a1e" }}><b>{q.returnedByName} 돌려보냄 · {fmtWhen(q.returnedAt)}</b><br />{q.returnReason}</div>}
+          </div>
+        );
+      })}
+      <p className="text-[11px]" style={{ color: "#8a7f5e" }}>사진은 답하거나 돌려보낸 지 이틀이 지나면 자동으로 지워지고, 글은 남아요. 학생은 한 주에 기본 {QNA_DEFAULT_LIMIT}개까지 질문할 수 있어요.</p>
+      {canSetLimits && (
+        <div className="rounded-2xl p-3" style={panel}>
+          <button onClick={() => setShowLimits(!showLimits)} className="w-full flex items-center justify-between text-sm font-semibold" style={{ color: "#2b2417" }}>학생별 주간 질문 수 <span className="text-xs font-normal" style={{ color: "#8a7f5e" }}>{showLimits ? "접기 ▲" : "펼치기 ▼"}</span></button>
+          {showLimits && (
+            <div className="flex flex-col gap-1 mt-2">
+              <p className="text-[11px] mb-1" style={{ color: "#8a7f5e" }}>비워두면 기본 {QNA_DEFAULT_LIMIT}개예요. 시험 기간이거나 열심히 하는 학생은 늘려주세요.</p>
+              {students.slice().sort((a, b) => (a.classGroup || "").localeCompare(b.classGroup || "") || a.name.localeCompare(b.name)).map(s => (
+                <div key={s.id} className="flex items-center justify-between gap-2 text-xs py-1" style={{ borderTop: "1px solid #f0e8d4" }}>
+                  <span style={{ color: "#2b2417" }}>{s.name} <span style={{ color: "#8a7f5e" }}>{s.classGroup || s.grade}</span> <span style={{ color: "#a99c76" }}>· 이번 주 {qnaUsedThisWeek(data, s.id)}개 씀</span></span>
+                  <input type="number" min="0" className="rounded-md px-2 py-1 text-xs text-center" style={{ ...inputStyle, width: 56 }} value={s.qnaLimit ?? ""} placeholder={String(QNA_DEFAULT_LIMIT)} onChange={e => setLimit(s.id, e.target.value.replace(/[^0-9]/g, ""))} />
+                </div>
+              ))}
+            </div>
+          )}
+        </div>
+      )}
+    </div>
+  );
+}
+
+// ---------- 학생 첫 화면 요약: 최근 시험 · 제출할 숙제 · 새 답변 ----------
+function StudentSummaryCard({ data, studentId, onGo }) {
+  const tests = (data.tests || []).filter(t => t.studentId === studentId && t.score != null && t.score !== "").sort((a, b) => (b.date || "").localeCompare(a.date || ""));
+  const last = tests[0];
+  const prev = last ? tests.slice(1).find(t => (t.testType || "") === (last.testType || "")) : null;
+  const diff = last && prev ? Number(last.score) - Number(prev.score) : null;
+  const hw = (data.homeworks || []).filter(h => h.studentId === studentId && !h.submitted).sort((a, b) => (a.dueDate || a.date || "").localeCompare(b.dueDate || b.date || ""));
+  const newAns = qnaUnseenCount(data, studentId);
+  if (!last && !hw.length && !newAns) return null;
+  const today = todayStr();
+  const d = new Date();
+  return (
+    <div className="rounded-2xl p-4 mb-4 flex flex-col gap-2.5" style={panel}>
+      <div className="text-[11px]" style={{ color: "#8a7f5e" }}>{d.getMonth() + 1}월 {d.getDate()}일 {dayLabelForDateStr(today)}요일</div>
+      {newAns > 0 && (
+        <button onClick={() => onGo("qna")} className="flex items-center justify-between rounded-xl px-3 py-2 text-left" style={{ background: "#e3f1dc" }}>
+          <span className="text-sm font-bold" style={{ color: "#2f7d40" }}>💬 질문 답변이 {newAns}개 도착했어요</span><span className="text-xs" style={{ color: "#2f7d40" }}>보기 →</span>
+        </button>
+      )}
+      {last && (
+        <div>
+          <div className="text-xs font-bold mb-1" style={{ color: "#173226" }}>최근 시험</div>
+          <div className="flex items-center justify-between gap-2 rounded-xl px-3 py-2" style={{ background: "#f4efe1" }}>
+            <span className="min-w-0"><span className="text-sm font-semibold block truncate" style={{ color: "#2b2417" }}>{last.name || last.testType || "테스트"}</span><span className="text-[11px]" style={{ color: "#8a7f5e" }}>{shortMD(last.date)}{last.testType ? ` · ${last.testType}` : ""}</span></span>
+            <span className="flex items-center gap-2 flex-shrink-0">
+              {diff !== null && diff !== 0 && <span className="text-[11px] font-bold px-1.5 py-0.5 rounded-md" style={{ background: diff > 0 ? "#e3f1dc" : "#fde3c8", color: diff > 0 ? "#2f7d40" : "var(--coral)" }}>지난번보다 {diff > 0 ? "+" : ""}{diff}점</span>}
+              <span className="text-xl font-bold" style={{ color: last.passLine && Number(last.score) < Number(last.passLine) ? "var(--coral)" : "#2b2417" }}>{last.score}<span className="text-xs font-normal" style={{ color: "#7a6f52" }}>점</span></span>
+            </span>
+          </div>
+        </div>
+      )}
+      {hw.length > 0 && (
+        <button onClick={() => onGo("homework")} className="text-left">
+          <div className="flex items-center justify-between text-xs font-bold mb-1" style={{ color: "#173226" }}><span>제출할 숙제 <span style={{ color: "var(--coral)" }}>{hw.length}개</span></span><span className="font-normal" style={{ color: "#8a7f5e" }}>숙제 보기 →</span></div>
+          <div className="rounded-xl px-3 py-2" style={{ background: "#fffaf0", border: "1px solid #e4d8ba", borderLeft: "3px solid var(--gold)" }}>
+            <div className="text-sm font-semibold truncate" style={{ color: "#2b2417" }}>{hw[0].title}</div>
+            <div className="text-[11px]" style={{ color: (hw[0].dueDate || hw[0].date) < today ? "var(--coral)" : "#8a7f5e" }}>마감 {shortMD(hw[0].dueDate || hw[0].date)}{(hw[0].dueDate || hw[0].date) < today ? " · 기한 지남" : ""}</div>
+          </div>
+        </button>
+      )}
+    </div>
+  );
+}
 
 // 학생: 재시험 안내
 function StudentRetestTab({ data, studentId }) {
@@ -7088,7 +7609,7 @@ function StudentSessionsView({ data, studentId }) {
   );
 }
 
-function StudentHome({ data, setData, studentId, onLogout }) {
+function StudentHome({ data, setData, patchData, studentId, onLogout }) {
   const [tab, setTab] = useState("attendance");
   const student = data.students.find(s => s.id === studentId);
   const seenVideoIds = new Set(student?.seenVideoIds || []);
@@ -7143,10 +7664,11 @@ function StudentHome({ data, setData, studentId, onLogout }) {
         </div>
       )}
       {isGrowthStudent(student) && <StudentGrowthCard data={data} setData={setData} studentId={studentId} />}
+      <StudentSummaryCard data={data} studentId={studentId} onGo={setTab} />
       <div className="flex gap-2 mb-4 flex-wrap">
         {STUDENT_TABS.map(t => {
           const Icon = t.icon; const active = tab === t.id;
-          const badge = t.id === "classroom" ? newVideoCount : (t.id === "sessions" ? upcomingSessionCount : (t.id === "notices" ? noticeCount : (t.id === "retest" ? retestTests.length : 0)));
+          const badge = t.id === "classroom" ? newVideoCount : (t.id === "sessions" ? upcomingSessionCount : (t.id === "notices" ? noticeCount : (t.id === "retest" ? retestTests.length : (t.id === "qna" ? qnaUnseenCount(data, studentId) : 0))));
           return (
             <button key={t.id} onClick={() => setTab(t.id)} className="relative flex-1 flex flex-col items-center gap-1 py-2.5 rounded-xl min-w-[60px]"
               style={{ background: active ? "#efe3c8" : "transparent", border: `1px solid ${active ? "var(--gold)" : "#e4d8ba"}` }}>
@@ -7161,6 +7683,7 @@ function StudentHome({ data, setData, studentId, onLogout }) {
       {tab === "classroom" && <StudentClassroom data={data} setData={setData} studentId={studentId} />}
       {tab === "planner" && <StudentPlannerTimetable data={data} setData={setData} studentId={studentId} />}
       {tab === "homework" && <StudentHomeworkTab data={data} setData={setData} studentId={studentId} />}
+      {tab === "qna" && <StudentQnaTab data={data} setData={setData} patchData={patchData} studentId={studentId} />}
       {tab === "timetable" && (
         <div className="flex flex-col gap-4">
           <StudentTimetable data={data} setData={setData} studentId={studentId} />
@@ -7261,6 +7784,24 @@ function App() {
     });
     if (changed) setData({ ...data, alerts });
   }, [loading, data.homeworks, data.students]);
+
+  // 질문 사진 정리: 답했거나 돌려보낸 지 이틀이 지난 질문의 사진을 보관함에서 지우고, 글은 남김
+  const qnaCleaningRef = useRef(false);
+  useEffect(() => {
+    if (loading || !supabase || qnaCleaningRef.current) return;
+    const now = Date.now();
+    const due = (data.questions || []).filter(q => !q.photosDeleted && qnaDoneAt(q) && now - Date.parse(qnaDoneAt(q)) > QNA_PHOTO_KEEP_MS);
+    if (!due.length) return;
+    qnaCleaningRef.current = true;
+    (async () => {
+      try {
+        await qnaRemove(due.flatMap(qnaAllPhotos));
+        const ids = new Set(due.map(q => q.id));
+        await patchData(d => ({ ...d, questions: (d.questions || []).map(q => ids.has(q.id) ? { ...q, photosDeleted: true, photos: [], workPhotos: [], answer: q.answer ? { ...q.answer, photos: [] } : q.answer } : q) }));
+      } catch (e) { console.warn("질문 사진 정리 실패 (다음에 다시 시도)", e); }
+      qnaCleaningRef.current = false;
+    })();
+  }, [loading, data.questions]);
 
   // 오늘이 재시험 날짜인 시험은, "오늘 할 일" 체크리스트에 TEST 항목으로 자동 표시 (해결되면 자동으로 사라짐)
   useEffect(() => {
@@ -7377,7 +7918,7 @@ function App() {
           onSubmit={(name, pin) => { const m = findByPhone(data.students, name, pin); if (m) { setStudentId(m.id); setView("student"); return true; } return false; }}
           onBack={() => setView("gate")} />
       )}
-      {view === "student" && <StudentHome data={data} setData={setData} studentId={studentId} onLogout={() => { try { localStorage.removeItem(`routine_math_timer_${studentId}`); } catch (e) { /* 무시 */ } setStudentId(null); setView("gate"); }} />}
+      {view === "student" && <StudentHome data={data} setData={setData} patchData={patchData} studentId={studentId} onLogout={() => { try { localStorage.removeItem(`routine_math_timer_${studentId}`); } catch (e) { /* 무시 */ } setStudentId(null); setView("gate"); }} />}
 
       {view === "teacherLogin" && (
         <TeacherLoginCard data={data} onLogin={(id) => { setTeacherId(id); setView("teacher"); }} onBack={() => setView("gate")} />
