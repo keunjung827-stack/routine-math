@@ -79,7 +79,7 @@ const SUPABASE_URL = "https://gbaxwyxmewmutgwtiwnw.supabase.co";
 const SUPABASE_ANON_KEY = "sb_publishable_sOsFD0N8qJxxURJDwLgY3A_0_I3uiWb";
 
 // 새 버전 배포할 때마다 이 값과 version.txt 안의 값을 함께 올려주세요 (둘이 다르면 학생 화면이 자동 새로고침돼요)
-const APP_VERSION = "2026-11-13-218";
+const APP_VERSION = "2026-11-18-219";
 
 const supabase = (SUPABASE_URL && SUPABASE_ANON_KEY) ? createClient(SUPABASE_URL, SUPABASE_ANON_KEY) : null;
 const TABLE = "app_storage";
@@ -542,6 +542,27 @@ function useAppData() {
   useEffect(() => { dataRef.current = data; }, [data]);
   useEffect(() => { savingRef.current = saving; }, [saving]);
 
+  // ===== 오래된 화면 데이터로 저장해서 방금 한 변경이 지워지는 사고 막기 =====
+  // 예: 사진을 줄이는 동안(또는 몇 초 뒤 자동 저장 전에) 학생이 "제출하기"를 누르면,
+  // 나중에 끝난 저장이 "제출 전" 데이터를 기준으로 만들어져서 제출이 취소된 것처럼 덮어써졌음.
+  // → 화면에 보여줬던 최근 데이터들을 기억해두고, 저장하려는 데이터가 옛날 것을 바탕으로 만들어졌으면
+  //    "그때와 비교해 바꾼 부분만" 지금 최신 데이터 위에 얹어서 저장함.
+  const recentRef = useRef([]);
+  const showData = (x) => {
+    recentRef.current = [x, ...recentRef.current.filter(s => s !== x)].slice(0, 40);
+    setDataState(x);
+  };
+  const rebaseOnLatest = (next) => {
+    const cur = dataRef.current;
+    if (!next || !cur || next === cur) return next;
+    const keys = Object.keys(next);
+    const score = (s) => { let n = 0; for (const k of keys) if (s && next[k] === s[k]) n++; return n; };
+    let best = null, bestScore = -1;
+    recentRef.current.forEach(s => { const sc = score(s); if (sc > bestScore) { bestScore = sc; best = s; } });
+    if (!best || best === cur || score(cur) >= bestScore) return next;
+    try { return mergeValue(best, next, cur); } catch (e) { console.error("최신 데이터 합치기 실패", e); return next; }
+  };
+
   const parseValue = (value) => ({ ...emptyData(), ...JSON.parse(value) });
 
   // 전체 데이터를 받아 화면에 반영. 실패하면 예외를 던짐.
@@ -553,7 +574,7 @@ function useAppData() {
       const parsed = parseValue(res.value);
       if (JSON.stringify(parsed) !== JSON.stringify(dataRef.current)) {
         dataRef.current = parsed;
-        setDataState(parsed);
+        showData(parsed);
       }
     }
     loadedOkRef.current = true;
@@ -605,7 +626,7 @@ function useAppData() {
         const theirs = res && res.value ? parseValue(res.value) : emptyData();
         toSave = mergeData(baseRef.current, next, theirs);
         dataRef.current = toSave;
-        setDataState(toSave);
+        showData(toSave);
       }
     } catch (e) { console.error("저장 전 최신 확인 실패 (이 기기 데이터로 저장)", e); }
     const json = JSON.stringify(toSave);
@@ -623,8 +644,9 @@ function useAppData() {
   const setData = async (next) => {
     // 데이터를 못 불러온 상태에서 저장하면 서버의 기존 데이터를 빈 값으로 덮어쓸 수 있으므로 차단
     if (!loadedOkRef.current) { setSaveError(true); return; }
+    next = rebaseOnLatest(next);
     dataRef.current = next;
-    setDataState(next);
+    showData(next);
     setSaving(true);
     setSaveError(false);
     await writeToServer(next);
@@ -637,7 +659,7 @@ function useAppData() {
     let base = dataRef.current;
     const optimistic = patchFn(base);
     dataRef.current = optimistic;
-    setDataState(optimistic);
+    showData(optimistic);
     setSaving(true);
     setSaveError(false);
     try {
@@ -651,7 +673,7 @@ function useAppData() {
     } catch (e) { /* 최신 데이터를 못 받아오면 로컬 데이터 기준으로 진행 */ }
     const next = patchFn(base);
     dataRef.current = next;
-    setDataState(next);
+    showData(next);
     await writeToServer(next);
     setSaving(false);
   };
@@ -6758,6 +6780,8 @@ function StudentHomeworkTab({ data, setData, studentId }) {
 
   const toggle = (h) => {
     const nextSubmitted = !h.submitted;
+    // 두 번 눌러서 실수로 제출이 취소되는 일을 막기 위해 취소할 때는 한 번 더 확인
+    if (!nextSubmitted && !confirm(`"${h.title}" 제출을 취소할까요?\n취소하면 선생님 화면에서도 미제출로 바뀌어요.`)) return;
     const now = new Date();
     const isLate = nextSubmitted && h.dueDate && todayStr() > h.dueDate;
     const updated = { ...h, submitted: nextSubmitted, submittedAt: nextSubmitted ? now.toISOString() : null, submittedLate: nextSubmitted ? isLate : h.submittedLate, lateSubmittedAt: nextSubmitted && isLate ? now.toISOString() : (nextSubmitted ? null : h.lateSubmittedAt) };
