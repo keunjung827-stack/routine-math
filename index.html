@@ -79,7 +79,7 @@ const SUPABASE_URL = "https://gbaxwyxmewmutgwtiwnw.supabase.co";
 const SUPABASE_ANON_KEY = "sb_publishable_sOsFD0N8qJxxURJDwLgY3A_0_I3uiWb";
 
 // 새 버전 배포할 때마다 이 값과 version.txt 안의 값을 함께 올려주세요 (둘이 다르면 학생 화면이 자동 새로고침돼요)
-const APP_VERSION = "2026-11-18-219";
+const APP_VERSION = "2026-11-30-220";
 
 const supabase = (SUPABASE_URL && SUPABASE_ANON_KEY) ? createClient(SUPABASE_URL, SUPABASE_ANON_KEY) : null;
 const TABLE = "app_storage";
@@ -451,6 +451,7 @@ const emptyData = () => ({
   monthlyReports: {},
   growthBonus: [],
   questions: [],
+  bookChecks: [],
 });
 
 // ---- 메인 데이터 전용 저장 함수 ----
@@ -4381,6 +4382,242 @@ function GrowthAdminTab({ data, setData, scopeClassGroups, canEditSettings = tru
   );
 }
 
+// ================= 교재 체크 (공통수학1 문제집 단계별 난이도 · 정답률로 다음 단계 판정) =================
+// 숫자 = 그 단계를 70% 맞히는 데 필요한 전국 고1 위치(상위 %). 처음 보는 문제를 시험처럼 풀 때 기준.
+// 출처: 이영준T 공통수학1 문제집 8권 난이도 분석 (1,150문제, 전국 정답률 기준 추정)
+const BOOK_STAGES = {
+  "개념원리": [["익히기", 46], ["필수 예제", 24], ["발전 예제", 10], ["확인체크", 22], ["연습문제 STEP 1", 20], ["연습문제 STEP 2", 9.7], ["연습문제 실력 UP", 5.1]],
+  "기본정석": [["기본 문제", 19], ["유제", 20], ["연습문제", 9.3]],
+  "RPM": [["교과서 문제", 42], ["유형 익히기", 20], ["시험에 꼭 나오는 문제", 18]],
+  "쎈": [["A단계", 45], ["B단계 하", 37], ["B단계 중", 17], ["B단계 상", 7.5], ["C단계", 2.9]],
+  "일품": [["STEP 1", 24], ["STEP 2", 12], ["STEP 3", 6.8], ["STEP 4", 4.5]],
+  "고쟁이": [["STEP 1", 21], ["STEP 2", 6.9], ["STEP 3", 2.0]],
+  "블랙라벨": [["STEP 1", 17], ["STEP 2", 4.9], ["STEP 3", 1.3]],
+  "실력정석": [["필수 예제", 8.6], ["유제", 12], ["연습문제 기본", 7.6], ["연습문제 실력", 1.9]],
+};
+const BOOK_NAMES = Object.keys(BOOK_STAGES);
+const ALL_BOOK_STAGES = BOOK_NAMES.flatMap(b => BOOK_STAGES[b].map(([s, p], i) => ({ book: b, stage: s, pct: p, idx: i })));
+const stageInfo = (book, stage) => ALL_BOOK_STAGES.find(x => x.book === book && x.stage === stage) || null;
+const stageLabel = (x) => x ? `${x.book} ${x.stage}` : "";
+const pctText = (p) => `상위 ${p}%`;
+// 난이도 띠 (블로그 표 색 구분과 같음)
+const bandOf = (p) => p <= 3 ? { name: "상위 3% 안", bg: "#2a3fd6", fg: "#fff" } : p <= 10 ? { name: "상위 3~10%", bg: "#5b6fe0", fg: "#fff" } : p <= 20 ? { name: "상위 10~20%", bg: "#a9b4f0", fg: "#1c2470" } : { name: "상위 20~50%", bg: "#dde2fa", fg: "#1c2470" };
+// 같은 높이(필요한 실력이 비슷한) 단계: 숫자가 ±12% 안
+function similarStages(x) {
+  if (!x) return [];
+  return ALL_BOOK_STAGES.filter(y => y.book !== x.book && y.pct >= x.pct * 0.88 && y.pct <= x.pct * 1.14).sort((a, b) => Math.abs(a.pct - x.pct) - Math.abs(b.pct - x.pct));
+}
+// 책에 실린 차례대로 다음/이전 단계
+const nextInBook = (x) => x && BOOK_STAGES[x.book][x.idx + 1] ? stageInfo(x.book, BOOK_STAGES[x.book][x.idx + 1][0]) : null;
+const prevInBook = (x) => x && x.idx > 0 ? stageInfo(x.book, BOOK_STAGES[x.book][x.idx - 1][0]) : null;
+// 한 단계 위 높이(다른 교재 포함): 지금보다 어렵고 가장 가까운 높이의 단계들
+function harderStages(x, limit = 3) {
+  if (!x) return [];
+  const up = ALL_BOOK_STAGES.filter(y => y.pct < x.pct * 0.88).sort((a, b) => b.pct - a.pct);
+  if (!up.length) return [];
+  const top = up[0].pct;
+  return up.filter(y => y.pct >= top * 0.8).slice(0, limit);
+}
+function easierStages(x, limit = 3) {
+  if (!x) return [];
+  const down = ALL_BOOK_STAGES.filter(y => y.pct > x.pct * 1.14).sort((a, b) => a.pct - b.pct);
+  if (!down.length) return [];
+  const bottom = down[0].pct;
+  return down.filter(y => y.pct <= bottom * 1.25).slice(0, limit);
+}
+
+// 정답률 판정 (처음 혼자 푼 정답률 기준)
+function bookVerdict(rate) {
+  if (rate == null || isNaN(rate)) return null;
+  if (rate >= 70) return { key: "next", label: "완성 · 다음 단계로", tip: "다음 단계로 갑니다. 체크한 문제는 일주일에 한 번 날을 잡아 다시 풀어요.", bg: "#2a3fd6", fg: "#fff" };
+  if (rate >= 60) return { key: "nextReview", label: "다음 단계 + 체크 문제 복습", tip: "다음 단계를 공부하면서 체크한 문제들만 다시 봅니다.", bg: "#5b6fe0", fg: "#fff" };
+  if (rate >= 40) return { key: "stay", label: "지금 풀 단계 · 오답 다지기", tip: "이 단계의 오답을 다시 풀면서 다집니다. 지금 실력에 딱 맞는 단계예요.", bg: "#a9b4f0", fg: "#1c2470" };
+  return { key: "down", label: "한 단계 내려가기", tip: "한 단계 내려와서 다시 공부합니다.", bg: "#f2d4c4", fg: "#8a3a1e" };
+}
+const bookRateOf = (r) => {
+  const t = Number(r.total), c = Number(r.checked);
+  if (r.rate !== "" && r.rate != null && !isNaN(Number(r.rate))) return Math.round(Number(r.rate));
+  return t > 0 && !isNaN(c) ? Math.max(0, Math.round(((t - c) / t) * 100)) : null;
+};
+
+// 모의고사 등급·실력별로 지금 풀 단계 (예상 정답률)
+const BOOK_LEVEL_GUIDE = [
+  ["전국 평균", "모의고사 5등급 근처", "쎈 B단계 하 54%"],
+  ["상위 30%", "모의고사 4등급", "쎈 B단계 중 50% · RPM 시험에 꼭 나오는 문제 53% · 고쟁이 STEP 1 57% · 블랙라벨 STEP 1 50%"],
+  ["상위 20%", "모의고사 3등급", "쎈 B단계 상 42% · 일품 STEP 2 55% · 기본정석 연습문제 51% · 실력정석 필수 예제 48%"],
+  ["상위 10%", "모의고사 2등급", "쎈 C단계 42% · 일품 STEP 4 55% · 블랙라벨 STEP 2 54% · 개념원리 연습문제 실력 UP 54%"],
+  ["상위 5%", "모의고사 2등급", "쎈 C단계 59% · 고쟁이 STEP 3 50% · 블랙라벨 STEP 3 43% · 실력정석 연습문제 실력 53%"],
+  ["상위 3%", "모의고사 1등급", "블랙라벨 STEP 3 54%"],
+];
+
+function StageChip({ x, small }) {
+  if (!x) return null;
+  const b = bandOf(x.pct);
+  return <span className={`inline-flex items-center gap-1 rounded-md font-semibold ${small ? "px-1.5 py-0.5 text-[11px]" : "px-2 py-1 text-xs"}`} style={{ background: b.bg, color: b.fg }}>{stageLabel(x)} <span style={{ opacity: 0.8, fontWeight: 500 }}>{x.pct}%</span></span>;
+}
+
+// 판정 카드 (입력 중 미리보기와 기록 펼치기에서 같이 씀)
+function BookVerdictCard({ x, rate }) {
+  const v = bookVerdict(rate);
+  if (!x || !v) return null;
+  const nb = nextInBook(x), pb = prevInBook(x);
+  const sim = similarStages(x);
+  const goUp = v.key === "next" || v.key === "nextReview";
+  const targets = goUp ? (nb ? [nb] : []) : (v.key === "down" ? (pb ? [pb] : []) : [x]);
+  // 다음(또는 이전) 단계와 같은 높이의 다른 교재. 교재 마지막 단계면 가장 가까운 위(아래) 높이
+  const notTarget = (y) => !targets.some(t => t.book === y.book && t.stage === y.stage);
+  const others = goUp ? (nb ? similarStages(nb) : harderStages(x)).filter(notTarget) : (v.key === "down" ? (pb ? similarStages(pb) : easierStages(x)).filter(notTarget) : sim);
+  return (
+    <div className="rounded-xl p-3 flex flex-col gap-2" style={{ background: "#f6f7fe", border: "1px solid #d9def7" }}>
+      <div className="flex items-center gap-2 flex-wrap">
+        <span className="text-2xl font-bold" style={{ color: "#1c2470" }}>{rate}%</span>
+        <span className="px-2 py-1 rounded-md text-xs font-bold" style={{ background: v.bg, color: v.fg }}>{v.label}</span>
+      </div>
+      <p className="text-xs" style={{ color: "#3a3f66" }}>{v.tip}</p>
+      {rate >= 70 && <p className="text-[11px]" style={{ color: "#5a5f86" }}>실력은 대략 <b>{pctText(x.pct)}</b> 근처예요 (이 단계를 70% 맞히는 데 필요한 전국 고1 위치).</p>}
+      {targets.length > 0 && (
+        <div className="flex items-center gap-1.5 flex-wrap text-[11px]" style={{ color: "#3a3f66" }}>
+          <b>{goUp ? "다음 단계" : v.key === "down" ? "내려갈 단계" : "지금 단계"}</b>{targets.map(t => <StageChip key={stageLabel(t)} x={t} small />)}
+        </div>
+      )}
+      {goUp && !nb && <p className="text-[11px]" style={{ color: "#3a3f66" }}>이 교재의 마지막 단계예요. 아래 다른 교재로 이어가세요.</p>}
+      {others.length > 0 && (
+        <div className="flex items-center gap-1.5 flex-wrap text-[11px]" style={{ color: "#3a3f66" }}>
+          <b>{goUp ? "한 단계 위 다른 교재" : v.key === "down" ? "한 단계 아래 다른 교재" : "같은 높이 다른 교재"}</b>{others.map(t => <StageChip key={stageLabel(t)} x={t} small />)}
+        </div>
+      )}
+    </div>
+  );
+}
+
+function BookCheckTab({ data, setData, scopeClassGroups }) {
+  const students = studentsInScope(data.students, scopeClassGroups);
+  const [studentId, setStudentId] = useState("");
+  const blank = () => ({ book: "쎈", stage: "B단계 중", date: todayStr(), total: "", checked: "", rate: "", note: "" });
+  const [f, setF] = useState(blank);
+  const [byRate, setByRate] = useState(false);
+  const [showGuide, setShowGuide] = useState(false);
+  const [openId, setOpenId] = useState(null);
+  const num = (v) => v.replace(/[^0-9]/g, "");
+  const x = stageInfo(f.book, f.stage);
+  const rate = bookRateOf(byRate ? { rate: f.rate } : { total: f.total, checked: f.checked });
+  const records = (data.bookChecks || []).filter(r => r.studentId === studentId).sort((a, b) => (b.date || "").localeCompare(a.date || "") || (b.createdAt || "").localeCompare(a.createdAt || ""));
+  const latestByBook = {};
+  records.forEach(r => { if (!latestByBook[r.book]) latestByBook[r.book] = r; });
+
+  const save = () => {
+    if (!studentId) { alert("학생을 먼저 골라주세요."); return; }
+    if (rate == null) { alert(byRate ? "정답률을 적어주세요." : "푼 문제 수와 체크한 문제 수를 적어주세요."); return; }
+    if (!byRate && Number(f.checked) > Number(f.total)) { alert("체크한 문제 수가 푼 문제 수보다 많아요."); return; }
+    const rec = { id: uid(), studentId, book: f.book, stage: f.stage, date: f.date || todayStr(), total: byRate ? "" : f.total, checked: byRate ? "" : f.checked, rate: byRate ? String(rate) : "", note: f.note.trim(), createdAt: new Date().toISOString() };
+    setData({ ...data, bookChecks: [...(data.bookChecks || []), rec] });
+    setF({ ...blank(), book: f.book, stage: f.stage });
+  };
+  const remove = (id) => { if (confirm("이 기록을 지울까요?")) setData({ ...data, bookChecks: (data.bookChecks || []).filter(r => r.id !== id) }); };
+
+  return (
+    <div className="flex flex-col gap-4">
+      <div className="rounded-2xl p-4 flex flex-col gap-3" style={panel}>
+        <h3 className="font-bold flex items-center gap-2" style={{ fontFamily: "'Noto Serif KR', serif" }}><BookOpen size={18} color="#2a3fd6" />교재 체크 <span className="text-xs font-normal" style={{ color: "#7a6f52" }}>공통수학1 기준</span></h3>
+        <Field label="학생"><StudentSelect students={students} value={studentId} onChange={setStudentId} /></Field>
+        <div className="grid grid-cols-2 gap-2">
+          <Field label="교재"><select className={inputCls} style={inputStyle} value={f.book} onChange={e => setF({ ...f, book: e.target.value, stage: BOOK_STAGES[e.target.value][0][0] })}>{BOOK_NAMES.map(b => <option key={b}>{b}</option>)}</select></Field>
+          <Field label="단계"><select className={inputCls} style={inputStyle} value={f.stage} onChange={e => setF({ ...f, stage: e.target.value })}>{BOOK_STAGES[f.book].map(([s, p]) => <option key={s} value={s}>{s} ({p}%)</option>)}</select></Field>
+        </div>
+        {x && <div className="text-[11px]" style={{ color: "#5a5f86" }}>이 단계를 70% 맞히려면 전국 고1 <b>{pctText(x.pct)}</b> 실력이 필요해요. <StageChip x={x} small /></div>}
+        <div className="flex gap-1.5">
+          {[[false, "문제 수로 입력"], [true, "정답률(%)로 입력"]].map(([v, l]) => <button key={l} onClick={() => setByRate(v)} className="px-2.5 py-1 rounded-full text-[11px] font-semibold" style={byRate === v ? { background: "#173226", color: "#f4efe1" } : { background: "#e9e2cf", color: "#6b6250" }}>{l}</button>)}
+        </div>
+        {byRate ? (
+          <div className="grid grid-cols-2 gap-2">
+            <Field label="처음 혼자 푼 정답률 (%)"><input className={inputCls} style={inputStyle} inputMode="numeric" value={f.rate} onChange={e => setF({ ...f, rate: num(e.target.value) })} /></Field>
+            <Field label="날짜"><input type="date" className={inputCls} style={inputStyle} value={f.date} onChange={e => setF({ ...f, date: e.target.value })} /></Field>
+          </div>
+        ) : (
+          <div className="grid grid-cols-3 gap-2">
+            <Field label="푼 문제 수"><input className={inputCls} style={inputStyle} inputMode="numeric" value={f.total} onChange={e => setF({ ...f, total: num(e.target.value) })} /></Field>
+            <Field label="체크(혼자 못 푼) 수"><input className={inputCls} style={inputStyle} inputMode="numeric" value={f.checked} onChange={e => setF({ ...f, checked: num(e.target.value) })} /></Field>
+            <Field label="날짜"><input type="date" className={inputCls} style={inputStyle} value={f.date} onChange={e => setF({ ...f, date: e.target.value })} /></Field>
+          </div>
+        )}
+        <Field label="메모 (선택)"><input className={inputCls} style={inputStyle} value={f.note} onChange={e => setF({ ...f, note: e.target.value })} placeholder="예: 이차방정식 단원까지" /></Field>
+        {rate != null && <BookVerdictCard x={x} rate={rate} />}
+        <button onClick={save} className="py-2.5 rounded-lg text-sm font-bold" style={{ background: "#173226", color: "#fff" }}>저장</button>
+        <p className="text-[11px]" style={{ color: "#8a7f5e" }}>정답률은 <b>처음 풀 때 답지를 보지 않고 혼자 맞힌 문제</b>만 셉니다. 유형별로 몰아서 풀면 실제보다 높게 나와요. 체크한 문제가 열 개 중 세 개 이하(70% 이상)면 다음 단계로 가고, 체크한 문제는 일주일에 한 번 날을 잡아 다시 풀어요. 진단테스트처럼 시간 제한이 있는 시험은 60% 정도도 괜찮아요.</p>
+      </div>
+
+      {studentId && (
+        <div className="rounded-2xl p-4" style={panel}>
+          <h3 className="font-bold text-sm mb-2" style={{ color: "#2b2417" }}>{data.students.find(s => s.id === studentId)?.name} 교재 기록</h3>
+          {Object.keys(latestByBook).length > 0 && (
+            <div className="flex flex-col gap-1 mb-3">
+              <div className="text-[11px] font-semibold" style={{ color: "#7a6f52" }}>교재별 최근</div>
+              {Object.values(latestByBook).map(r => { const xr = stageInfo(r.book, r.stage); const rt = bookRateOf(r); const v = bookVerdict(rt); return (
+                <div key={r.id} className="flex items-center justify-between gap-2 text-xs">
+                  <StageChip x={xr} small />
+                  <span className="flex items-center gap-1.5"><b style={{ color: "#1c2470" }}>{rt}%</b>{v && <span className="px-1.5 py-0.5 rounded text-[10px] font-bold" style={{ background: v.bg, color: v.fg }}>{v.label}</span>}</span>
+                </div>
+              ); })}
+            </div>
+          )}
+          {records.length === 0 ? <EmptyState text="아직 기록이 없어요." /> : (
+            <ul className="flex flex-col gap-1.5">
+              {records.map(r => {
+                const xr = stageInfo(r.book, r.stage); const rt = bookRateOf(r); const v = bookVerdict(rt); const open = openId === r.id;
+                return (
+                  <li key={r.id} className="rounded-lg" style={{ background: "#fffaf0", border: "1px solid #e4d8ba" }}>
+                    <div className="flex items-center gap-2 p-2">
+                      <button onClick={() => setOpenId(open ? null : r.id)} className="flex-1 flex items-center gap-2 text-left flex-wrap">
+                        <span className="text-[11px]" style={{ color: "#8a7f5e" }}>{shortMD(r.date)}</span>
+                        <span className="text-sm font-semibold" style={{ color: "#2b2417" }}>{r.book} {r.stage}</span>
+                        <b className="text-sm" style={{ color: "#1c2470" }}>{rt}%</b>
+                        {r.total ? <span className="text-[11px]" style={{ color: "#8a7f5e" }}>({Number(r.total) - Number(r.checked || 0)}/{r.total})</span> : null}
+                        {v && <span className="px-1.5 py-0.5 rounded text-[10px] font-bold" style={{ background: v.bg, color: v.fg }}>{v.label}</span>}
+                      </button>
+                      <button onClick={() => remove(r.id)} title="지우기"><Trash2 size={13} color="#a99c76" /></button>
+                    </div>
+                    {open && <div className="px-2 pb-2 flex flex-col gap-1.5">{r.note && <p className="text-xs" style={{ color: "#5c543e" }}>{r.note}</p>}<BookVerdictCard x={xr} rate={rt} /></div>}
+                  </li>
+                );
+              })}
+            </ul>
+          )}
+        </div>
+      )}
+
+      <div className="rounded-2xl p-4" style={panel}>
+        <button onClick={() => setShowGuide(!showGuide)} className="w-full flex items-center justify-between text-sm font-bold" style={{ color: "#2b2417" }}>난이도표 · 실력별 지금 풀 단계 <span className="text-xs font-normal" style={{ color: "#8a7f5e" }}>{showGuide ? "접기 ▲" : "펼치기 ▼"}</span></button>
+        {showGuide && (
+          <div className="flex flex-col gap-3 mt-3">
+            <div>
+              <div className="text-xs font-bold mb-1.5" style={{ color: "#173226" }}>실력별 지금 풀 단계 <span className="font-normal" style={{ color: "#8a7f5e" }}>· 예상 정답률 40~60%인 단계</span></div>
+              <div className="flex flex-col gap-1">
+                {BOOK_LEVEL_GUIDE.map(([lv, mo, txt]) => (
+                  <div key={lv + mo} className="rounded-lg px-2.5 py-1.5 text-xs" style={{ background: "#f6f7fe" }}><b style={{ color: "#1c2470" }}>{lv}</b> <span style={{ color: "#8a7f5e" }}>{mo}</span><div style={{ color: "#3a3f66" }}>{txt}</div></div>
+                ))}
+              </div>
+              <p className="text-[11px] mt-1" style={{ color: "#8a7f5e" }}>모의고사를 안 봤다면: 처음 풀 때 혼자 70% 넘게 맞히는 가장 어려운 단계가 지금 실력, 그 바로 위 단계가 지금 풀 단계예요.</p>
+            </div>
+            <div>
+              <div className="text-xs font-bold mb-1.5" style={{ color: "#173226" }}>8권 단계별 난이도 <span className="font-normal" style={{ color: "#8a7f5e" }}>· 70% 맞히는 데 필요한 전국 고1 위치</span></div>
+              <div className="flex flex-col gap-1">
+                {ALL_BOOK_STAGES.slice().sort((a, b) => a.pct - b.pct).map(y => (
+                  <div key={stageLabel(y)} className="flex items-center gap-2 text-xs">
+                    <span className="w-12 text-right font-bold" style={{ color: "#1c2470" }}>{y.pct}%</span>
+                    <span className="px-1.5 py-0.5 rounded" style={{ background: bandOf(y.pct).bg, color: bandOf(y.pct).fg }}>{y.book}</span>
+                    <span style={{ color: "#2b2417" }}>{y.stage}</span>
+                  </div>
+                ))}
+              </div>
+            </div>
+            <p className="text-[10px]" style={{ color: "#a99c76" }}>출처: 이영준T 공통수학1 문제집 8권 난이도 분석 (1,150문제, 전국 정답률 기준 추정). 처음 보는 문제를 시험처럼 풀 때 기준.</p>
+          </div>
+        )}
+      </div>
+    </div>
+  );
+}
+
 function studyStreak(data, studentId) {
   const dateSet = new Set(data.plannerBlocks.filter(b => b.studentId === studentId && b.done).map(b => b.date));
   if (dateSet.size === 0) return 0;
@@ -5685,13 +5922,13 @@ const COMPONENT_MAP = {
   videos: VideosTab, routine: AdminRoutineTab, alerts: AlertsTab,
   rules: RulesTab, attendance: AttendanceTab, teachers: TeachersTab,
   requests: RequestsTab, dailyRoutine: DailyRoutineTab, weeklyRoutine: WeeklyRoutineTab, announcements: AnnouncementsTab, monthlyReport: MonthlyReportBuilder, progressChart: ProgressChartTab, syllabus: SyllabusTab, efficiency: EfficiencyTab,
-  eduPhilosophy: EduPhilosophyTab, curriculum: CurriculumTab, today: TodayChecklistTab, classSchedule: ClassScheduleTab, messages: MessagesTab, badges: BadgeStatusTab, growth: GrowthAdminTab, qna: QnaAdminTab,
+  eduPhilosophy: EduPhilosophyTab, curriculum: CurriculumTab, today: TodayChecklistTab, classSchedule: ClassScheduleTab, messages: MessagesTab, badges: BadgeStatusTab, growth: GrowthAdminTab, qna: QnaAdminTab, bookCheck: BookCheckTab,
 };
 
 const GROUPS = [
   { id: "dashboard", label: "대시보드", icon: Home, accent: "#4c8c5f", tabs: [{ id: "dashboard", label: "요약" }, { id: "today", label: "오늘 할 일" }] },
   { id: "students", label: "학생 관리", icon: Users, accent: "#4c8c5f", tabs: [{ id: "students", label: "학생 명부" }, { id: "routine", label: "루틴체크" }] },
-  { id: "learning", label: "학습 기록", icon: ClipboardList, accent: "#7a8cc4", tabs: [{ id: "dailyRoutine", label: "오늘의 루틴" }, { id: "weeklyRoutine", label: "주간 루틴" }, { id: "monthlyReport", label: "월간 리포트" }, { id: "progressChart", label: "진도표" }, { id: "syllabus", label: "수업계획표" }, { id: "efficiency", label: "학습 효율" }, { id: "homework", label: "숙제 제출" }, { id: "tests", label: "테스트 결과" }, { id: "attendance", label: "출결기록" }, { id: "badges", label: "칭찬배지" }, { id: "growth", label: "새싹 루티(초등)" }] },
+  { id: "learning", label: "학습 기록", icon: ClipboardList, accent: "#7a8cc4", tabs: [{ id: "dailyRoutine", label: "오늘의 루틴" }, { id: "weeklyRoutine", label: "주간 루틴" }, { id: "monthlyReport", label: "월간 리포트" }, { id: "progressChart", label: "진도표" }, { id: "syllabus", label: "수업계획표" }, { id: "efficiency", label: "학습 효율" }, { id: "bookCheck", label: "교재 체크" }, { id: "homework", label: "숙제 제출" }, { id: "tests", label: "테스트 결과" }, { id: "attendance", label: "출결기록" }, { id: "badges", label: "칭찬배지" }, { id: "growth", label: "새싹 루티(초등)" }] },
   { id: "schedule", label: "일정·자습실", icon: CalendarClock, accent: "#e2822f", tabs: [{ id: "sessions", label: "보강·클리닉" }, { id: "requests", label: "결석신고" }, { id: "seats", label: "자습실 관리" }] },
   { id: "classroom", label: "강의실", icon: BookOpen, accent: "#c65a1f", tabs: [{ id: "videos", label: "강의 업로드" }, { id: "curriculum", label: "커리큘럼" }, { id: "eduPhilosophy", label: "교육관" }, { id: "classSchedule", label: "반 시간표" }] },
   { id: "comm", label: "소통", icon: Bell, accent: "#c65a1f", tabs: [{ id: "qna", label: "질문 답변" }, { id: "alerts", label: "학부모 알림" }, { id: "requests", label: "요청함" }, { id: "messages", label: "1:1 문의" }, { id: "announcements", label: "공지사항 (휴원 등)" }] },
@@ -6181,6 +6418,7 @@ const TEACHER_TABS = [
   { id: "tests", label: "테스트기록", icon: ClipboardCheck },
   { id: "badges", label: "칭찬배지", icon: Award },
   { id: "growth", label: "새싹 루티", icon: Award },
+  { id: "bookCheck", label: "교재 체크", icon: BookOpen },
   { id: "sessions", label: "보강·클리닉", icon: CalendarClock },
   { id: "attendance", label: "출결기록", icon: ClipboardSignature },
   { id: "comments", label: "코멘트", icon: MessageSquare },
@@ -6234,6 +6472,7 @@ function TeacherHome({ data, setData, patchData, teacher, onLogout }) {
       {tab === "tests" && <TestsTab data={data} setData={setData} scopeClassGroups={teacher.classGroups} />}
       {tab === "qna" && <QnaAdminTab data={data} setData={setData} patchData={patchData} scopeClassGroups={teacher.classGroups} answererName={`${teacher.name} 선생님`} canSetLimits={false} />}
       {tab === "badges" && <BadgeStatusTab data={data} scopeClassGroups={teacher.classGroups} />}
+      {tab === "bookCheck" && <BookCheckTab data={data} setData={setData} scopeClassGroups={teacher.classGroups} />}
       {tab === "growth" && <GrowthAdminTab data={data} setData={setData} scopeClassGroups={teacher.classGroups} canEditSettings={false} />}
       {tab === "sessions" && <SessionsTab data={data} setData={setData} scopeClassGroups={teacher.classGroups} />}
       {tab === "attendance" && <AttendanceTab data={data} setData={setData} scopeClassGroups={teacher.classGroups} />}
