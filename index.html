@@ -79,7 +79,7 @@ const SUPABASE_URL = "https://gbaxwyxmewmutgwtiwnw.supabase.co";
 const SUPABASE_ANON_KEY = "sb_publishable_sOsFD0N8qJxxURJDwLgY3A_0_I3uiWb";
 
 // 새 버전 배포할 때마다 이 값과 version.txt 안의 값을 함께 올려주세요 (둘이 다르면 학생 화면이 자동 새로고침돼요)
-const APP_VERSION = "2026-12-15-222";
+const APP_VERSION = "2026-12-15-223";
 
 const supabase = (SUPABASE_URL && SUPABASE_ANON_KEY) ? createClient(SUPABASE_URL, SUPABASE_ANON_KEY) : null;
 const TABLE = "app_storage";
@@ -3513,6 +3513,82 @@ function EfficiencyTab({ data, setData, scopeClassGroups }) {
 }
 
 // 월간 리포트용 학습 효율 섹션
+// 월간 리포트용 교재 진단: 그달에 교재 체크 기록이 있을 때만 보임 (읽기 전용 · PDF/인쇄에도 같이 나감)
+function bookMonthData(data, studentId, month) {
+  const cat = buildBookCatalog(data);
+  const [y, m] = month.split("-").map(Number);
+  const last = `${month}-${String(new Date(y, m, 0).getDate()).padStart(2, "0")}`;
+  const all = (data.bookChecks || []).filter(r => r.studentId === studentId && (r.date || "") <= last)
+    .sort((a, b) => (b.date || "").localeCompare(a.date || "") || (b.createdAt || "").localeCompare(a.createdAt || ""));
+  const monthRecs = all.filter(r => (r.date || "").slice(0, 7) === month).slice().reverse();
+  const info = bookLevelInfo(data, cat, studentId, all);
+  const latest = {}; monthRecs.forEach(r => { latest[r.book] = r; });
+  const redo = Object.values(latest).filter(r => r.wrongNums).map(r => `${r.book} ${r.stage} ${r.wrongNums}번`);
+  return { cat, monthRecs, info, latest, redo };
+}
+function bookMonthTextLines(data, studentId, month) {
+  const { cat, monthRecs, info, latest, redo } = bookMonthData(data, studentId, month);
+  if (!monthRecs.length) return [];
+  const lines = ["", "📚 교재 진단 (공통수학1 기준)"];
+  if (info.P != null) lines.push(`추정 위치: 전국 고1 상위 ${info.P}%`);
+  Object.values(latest).forEach(r => {
+    const x = stageInfo(cat, r.book, r.stage); const rt = bookRateOf(r); const v = bookVerdict(rt); const nx = bookNextStep(cat, x, rt);
+    lines.push(`${r.book} ${r.stage} ${rt}% → ${v ? v.label : "-"}${nx && v && v.key !== "stay" ? ` (다음: ${stageLabel(nx)})` : ""}`);
+  });
+  if (redo.length) lines.push(`주 1회 재풀이: ${redo.join(" / ")}`);
+  return lines;
+}
+function BookReportSection({ data, studentId, month }) {
+  const { cat, monthRecs, info, latest, redo } = bookMonthData(data, studentId, month);
+  if (!monthRecs.length) return null;
+  return (
+    <div className="rounded-2xl p-4 keep-together" style={panel}>
+      <h3 className="font-bold mb-1" style={{ fontFamily: "'Noto Serif KR', serif", color: "#173226" }}>교재 진단</h3>
+      <p className="text-[11px] mb-3" style={{ color: "#7a6f52" }}>공통수학1 기준 · 정답률은 처음 풀 때 답지 없이 혼자 맞힌 문제만 셉니다.</p>
+      {info.P != null && (
+        <div className="rounded-xl p-3 mb-3 avoid-break" style={{ background: "#f6f1e4" }}>
+          <div className="flex items-baseline gap-2 flex-wrap"><span className="text-xs" style={{ color: "#7a6f52" }}>추정 위치</span><span className="text-xl font-bold" style={{ color: "var(--gold)" }}>전국 고1 상위 {info.P}%</span></div>
+          {info.picks.length > 0 && (
+            <div className="mt-2">
+              <div className="text-[11px] mb-1" style={{ color: "#7a6f52" }}>지금 실력에 맞는 단계 (예상 정답률 40~60%)</div>
+              <div className="flex gap-1.5 flex-wrap">{info.picks.slice(0, 4).map(o => <StageChip key={stageLabel(o.x)} x={o.x} small />)}</div>
+            </div>
+          )}
+        </div>
+      )}
+      <div className="text-xs font-semibold mb-1.5" style={{ color: "#173226" }}>이번 달 교재 기록</div>
+      <div className="flex flex-col gap-1.5">
+        {monthRecs.map(r => {
+          const x = stageInfo(cat, r.book, r.stage); const rt = bookRateOf(r); const v = bookVerdict(rt);
+          return (
+            <div key={r.id} className="rounded-lg px-3 py-2 avoid-break" style={{ background: "#fffaf0", border: "1px solid #e4d8ba" }}>
+              <div className="flex items-center justify-between gap-2 flex-wrap">
+                <span className="text-sm" style={{ color: "#2b2417" }}><span className="text-[11px]" style={{ color: "#8a7f5e" }}>{shortMD(r.date)} · </span><b>{r.book} {r.stage}</b></span>
+                <span className="flex items-center gap-1.5">
+                  <b className="text-sm" style={{ color: "#1c2470" }}>{rt == null ? "-" : `${rt}%`}</b>
+                  {r.total ? <span className="text-[11px]" style={{ color: "#8a7f5e" }}>({Number(r.total) - Number(r.checked || 0)}/{r.total})</span> : null}
+                  {v && <span className="px-1.5 py-0.5 rounded text-[10px] font-bold" style={{ background: v.bg, color: v.fg }}>{v.label}</span>}
+                </span>
+              </div>
+              <div className="h-1.5 rounded-full mt-1.5 overflow-hidden" style={{ background: "#efe6d0" }}><div className="h-full rounded-full" style={{ width: `${Math.min(100, rt || 0)}%`, background: rt >= 70 ? "#2a3fd6" : rt >= 40 ? "#8a97e8" : "#e2a07a" }} /></div>
+            </div>
+          );
+        })}
+      </div>
+      <div className="text-xs font-semibold mt-3 mb-1.5" style={{ color: "#173226" }}>다음 달 계획</div>
+      <ul className="flex flex-col gap-1 text-xs" style={{ color: "#4a4332" }}>
+        {Object.values(latest).map(r => {
+          const x = stageInfo(cat, r.book, r.stage); const rt = bookRateOf(r); const v = bookVerdict(rt); const nx = bookNextStep(cat, x, rt);
+          if (!v) return null;
+          const plan = v.key === "stay" ? `${r.book} ${r.stage}: 오답 다시 풀며 다지기` : v.key === "down" ? `${nx ? stageLabel(nx) : r.book}: 한 단계 내려가서 다시 다지기` : `${nx ? stageLabel(nx) : r.book}: 다음 단계 시작${v.key === "nextReview" ? " (체크한 문제 함께 복습)" : ""}`;
+          return <li key={r.id} className="flex gap-1.5"><span style={{ color: "var(--gold)" }}>▸</span><span>{plan}</span></li>;
+        })}
+        {redo.length > 0 && <li className="flex gap-1.5"><span style={{ color: "var(--gold)" }}>▸</span><span>체크한 문제는 주 1회 다시 풀기: {redo.join(" / ")}</span></li>}
+      </ul>
+    </div>
+  );
+}
+
 function EffReportSection({ data, studentId, month }) {
   const [y, m] = month.split("-").map(Number);
   const last = `${month}-${String(new Date(y, m, 0).getDate()).padStart(2, "0")}`;
@@ -3820,6 +3896,8 @@ function MonthlyReportView({ data, setData, studentId, month, editable, onDirtyC
 
       <EffReportSection data={data} studentId={studentId} month={month} />
 
+      <BookReportSection data={data} studentId={studentId} month={month} />
+
       <div className="rounded-2xl p-4" style={panel}>
         <h3 className="font-bold mb-3" style={{ fontFamily: "'Noto Serif KR', serif", color: "#173226" }}>월말·누적테스트 분석</h3>
         {[["월말테스트", monthlyTestComp], ["누적테스트", cumulativeTestComp]].map(([label, comp], i) => (
@@ -3965,7 +4043,7 @@ function StudentMonthlyReportTab({ data, studentId }) {
   );
 }
 
-function buildMonthlyReportText(student, monthStr, itemAverages, overall, testAvg, avgPracticeCount, avgAccuracy, studyMinutes, hwRate) {
+function buildMonthlyReportText(student, monthStr, itemAverages, overall, testAvg, avgPracticeCount, avgAccuracy, studyMinutes, hwRate, extraLines = []) {
   const lines = [];
   lines.push("🗓️ 월간 ROUTINE 리포트");
   lines.push(`${student?.name || ""} / ${student?.grade || ""}`);
@@ -3981,6 +4059,7 @@ function buildMonthlyReportText(student, monthStr, itemAverages, overall, testAv
   if (avgPracticeCount !== null) lines.push(`하루 평균 문제풀이 ${avgPracticeCount}문제`);
   if (avgAccuracy !== null) lines.push(`평균 정답률 ${avgAccuracy}%`);
   if (testAvg !== null) lines.push(`테스트 평균 ${testAvg}점`);
+  extraLines.forEach(l => lines.push(l));
   return lines.join("\n");
 }
 
@@ -3998,7 +4077,7 @@ function MonthlyRoutineBlock({ data, setData, studentId, month, showAlertButton 
   const removeBlock = (id) => { if (confirm("이 공부 기록을 지울까요? 학생 플래너에서도 지워져요.")) setData({ ...data, plannerBlocks: data.plannerBlocks.filter(b => b.id !== id) }); };
 
   const sendReport = () => {
-    const message = buildMonthlyReportText(student, month, itemAverages, overall, testAvg, avgPracticeCount, avgAccuracy, studyMinutes, hwRate);
+    const message = buildMonthlyReportText(student, month, itemAverages, overall, testAvg, avgPracticeCount, avgAccuracy, studyMinutes, hwRate, bookMonthTextLines(data, studentId, month));
     const alert = { id: uid(), studentId, sourceKey: `monthly-report:${studentId}:${month}:${Date.now()}`, kind: "월간 리포트", message, status: "대기", createdAt: new Date().toISOString() };
     setData({ ...data, alerts: [...data.alerts, alert] });
   };
